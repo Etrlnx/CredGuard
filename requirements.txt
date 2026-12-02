@@ -1,0 +1,25 @@
+# data + db
+pandas
+numpy
+sqlalchemy
+psycopg[binary]
+python-dotenv
+
+# ml
+scikit-learn
+xgboost
+imbalanced-learn
+optuna
+shap
+mlflow
+
+# viz + notebooks
+matplotlib
+seaborn
+plotly
+jupyter
+ipykernel
+
+# tooling
+kaggle
+pytest
