@@ -1,8 +1,16 @@
 # Postgres data (Docker bind mount)
 infra/db/
 
-# Secrets
+# Secrets (.env.example is a template with no real values, so it is committed)
 .env
+.env.*
+!.env.example
+
+# Stuff
+
+KG.md
+TASKLIST.md
+projdetails.txt
 
 # Datasets and generated outputs
 infra/data/
