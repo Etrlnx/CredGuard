@@ -53,6 +53,33 @@ def segment_profile(engine: Engine, min_txns: int = 500, splits=("train",)) -> p
     return df.sort_values("fraud_rate", ascending=False, ignore_index=True)
 
 
+def exposure_by(engine: Engine, *dims: str, splits=("train",)) -> pd.DataFrame:
+    """fraud_rate_by plus dollar exposure: shares, average loss, loss rate in bps, ranks by $ and by count."""
+    df = fraud_rate_by(engine, *dims, splits=splits)
+    df["share_of_frauds"] = df.frauds / df.frauds.sum()
+    df["share_of_fraud_amt"] = df.fraud_amt / df.fraud_amt.sum()
+    df["avg_loss"] = df.fraud_amt / df.frauds.where(df.frauds > 0)  # NaN, not inf, for fraud-free groups
+    df["loss_bps"] = df.fraud_amt / df.amt * 10_000  # fraud $ per $10k of spend
+    df["rank_by_amt"] = df.fraud_amt.rank(ascending=False, method="min").astype(int)
+    df["rank_by_count"] = df.frauds.rank(ascending=False, method="min").astype(int)
+    return df.sort_values("fraud_amt", ascending=False, ignore_index=True)
+
+
+def fraud_sequence(engine: Engine, splits=("train",)) -> pd.DataFrame:
+    """Every fraud txn with its order on the card (seq), the card's fraud count and cumulative fraud $."""
+    sql = """
+        SELECT cc_num, trans_ts, category, amt,
+               row_number() OVER w AS seq,
+               count(*) OVER (PARTITION BY cc_num) AS card_frauds,
+               sum(amt) OVER w AS cum_amt
+        FROM core.transactions
+        WHERE is_fraud = 1 AND split = ANY(:splits)
+        WINDOW w AS (PARTITION BY cc_num ORDER BY trans_ts, trans_num)
+        ORDER BY cc_num, seq"""
+    df = pd.read_sql(text(sql), engine, params={"splits": list(splits)})
+    return df.astype({"amt": float, "cum_amt": float})
+
+
 def fraud_bursts(engine: Engine, splits=("train",)) -> pd.DataFrame:
     """One row per card with fraud: fraud count, $, first/last fraud, span and longest gap between frauds."""
     sql = """
