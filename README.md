@@ -213,12 +213,12 @@ flowchart TB
 |---|---|---|---|---|
 | 0 | Environment | PostgreSQL running in Docker | `infra/` | — |
 | 1 | Ingest | `raw` → `staging` → `core` schemas | `pipeline/sql/`, `ingest.py` | — |
-| 2 | EDA and risk patterns | Fraud rates by hour, category, amount, age, region | `db.py` | `01_eda` |
+| 2 | EDA and risk patterns | Fraud rates by hour, category, amount, age, region; segment profiles; fraud bursts per card | `eda.py` | `01_eda` |
 | 3 | Financial exposure | Fraud dollars by segment | `pipeline/sql/` | `02_exposure` |
 | 4 | Feature engineering | `features.transaction_features` | `pipeline/sql/`, `features.py` | `03_features` |
 | 5 | Baselines | Rules, Logistic Regression, Random Forest | `train.py`, `evaluate.py` | `04_baselines` |
-| 6 | Advanced model | Tuned XGBoost, imbalance comparison | `train.py` | `05_xgboost` |
-| 7 | Decision analysis | Cost-optimal thresholds, decision tiers | `evaluate.py` | `06_decision` |
+| 6 | Advanced model | Tuned XGBoost (class weights) | `train.py` | `05_xgboost` |
+| 7 | Decision analysis | Cost-optimal thresholds, decision tiers, SMOTE vs. class weights | `evaluate.py` | `06_decision` |
 | 8 | Explainability | SHAP global and local explanations | `explain.py` | `07_explainability` |
 | 9 | Scoring | `core.risk_scores` in PostgreSQL | `score.py` | — |
 
@@ -366,7 +366,7 @@ Code in files can be tested, reused by the scoring script and ported to Spark. N
 <details>
 <summary><b>Why class weights before SMOTE?</b></summary>
 
-Class weights handle imbalance without inventing data. SMOTE, which creates synthetic fraud examples, is tested as an experiment and kept only if it beats class weights on the test set.
+Class weights handle imbalance without inventing data. SMOTE, which creates synthetic fraud examples, is tested only after every model has been trained with class weights. Each model is then retrained with SMOTE (applied to the training data only) and the two versions are compared on PR-AUC and on total cost at their own tuned thresholds. The choice is made on the validation period; the test set only reports the result.
 
 </details>
 
@@ -426,7 +426,7 @@ CredGuard/
 │
 ├── pipeline/                 # Data engineering and ML logic
 │   ├── sql/                  #   Schema DDL and feature-building SQL
-│   ├── src/credguard/        #   db, ingest, features, train, evaluate, explain, score
+│   ├── src/credguard/        #   db, ingest, eda, features, train, evaluate, explain, score
 │   └── tests/                #   Automated tests for pipeline code
 │
 ├── analysis/                 # Interpretation and presentation
@@ -435,8 +435,6 @@ CredGuard/
 │   └── docs/                 #   Methodology, data dictionary, decision log
 │
 ├── README.md
-├── TASKLIST.md               # Pending / in-progress / completed tasks
-├── KG.md                     # Project context: goals, decisions, schema, conventions
 ├── index.json                # Registry of every code file and its functions
 ├── requirements.txt
 └── .gitignore

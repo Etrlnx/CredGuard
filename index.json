@@ -1,0 +1,341 @@
+{
+  "_about": "Registry of every code and config file in CredGuard. Read this instead of opening files to learn what exists, what each function does, and how files depend on each other. Update it in the same change as the code.",
+  "last_updated": "2026-12-02",
+  "schema": {
+    "file_entry": {
+      "path": "repo-relative path",
+      "layer": "infra | pipeline | analysis",
+      "type": "python | sql | notebook | config | test",
+      "purpose": "what the file is for, in one or two sentences",
+      "status": "planned | in_progress | done",
+      "depends_on": [
+        "paths or database objects this file reads"
+      ],
+      "produces": [
+        "files or database objects this file writes"
+      ],
+      "notes": "file-level context: how to run it, design choices",
+      "functions": [
+        {
+          "name": "function name",
+          "signature": "name(arg: type, ...) -> return_type",
+          "summary": "what it does",
+          "params": {
+            "arg": "meaning"
+          },
+          "returns": "meaning of the return value",
+          "raises": [
+            "exceptions, if any"
+          ],
+          "notes": "the why: assumptions, edge cases, design choices"
+        }
+      ]
+    }
+  },
+  "files": [
+    {
+      "path": ".gitignore",
+      "layer": "infra",
+      "type": "config",
+      "purpose": "Keeps secrets, data, the database, the venv, caches and local-only notes out of git.",
+      "status": "done",
+      "depends_on": [],
+      "produces": [],
+      "functions": [],
+      "notes": "Ignored: infra/db/, .env and .env.* (except .env.example), KG.md, TASKLIST.md, projdetails.txt, infra/data/, *.csv, *.parquet, mlruns/, mlartifacts/, __pycache__, *.egg-info, .venv/, .pytest_cache/, .ipynb_checkpoints/, Spark/Delta outputs, OS/editor files. Committed on purpose: infra/docker-compose.yml, infra/.env.example (placeholder values only)."
+    },
+    {
+      "path": "infra/docker-compose.yml",
+      "layer": "infra",
+      "type": "config",
+      "purpose": "Runs PostgreSQL 17 in a container named credit_risk_db for local development.",
+      "status": "done",
+      "depends_on": [
+        "infra/.env"
+      ],
+      "produces": [
+        "infra/db/ (Postgres data files, git-ignored)",
+        "database fraud_db on localhost:${POSTGRES_PORT:-5432}"
+      ],
+      "functions": [],
+      "notes": "Start with: docker compose -f infra/docker-compose.yml up -d. Healthcheck uses pg_isready. Data persists in infra/db/ through a bind mount."
+    },
+    {
+      "path": "infra/.env.example",
+      "layer": "infra",
+      "type": "config",
+      "purpose": "Template for database credentials. Copy it to infra/.env (git-ignored) and set a password.",
+      "status": "done",
+      "depends_on": [],
+      "produces": [],
+      "functions": [],
+      "notes": "Keys: POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, POSTGRES_PORT. db.py will read the same file."
+    },
+    {
+      "path": "requirements.txt",
+      "layer": "infra",
+      "type": "config",
+      "purpose": "Unpinned Python dependencies for the whole project.",
+      "status": "done",
+      "depends_on": [],
+      "produces": [
+        ".venv/"
+      ],
+      "notes": "Installed into .venv (Python 3.12.10) with uv: uv pip install -r requirements.txt. psycopg[binary] bundles libpq. Keep it complete: every third-party import in pipeline/ and analysis/ must appear here, added in the same change as the import.",
+      "functions": []
+    },
+    {
+      "path": "pipeline/pyproject.toml",
+      "layer": "pipeline",
+      "type": "config",
+      "purpose": "Makes pipeline/src/credguard an installable package (setuptools, src layout).",
+      "status": "done",
+      "depends_on": [],
+      "produces": [
+        "credguard package"
+      ],
+      "notes": "Install editable: uv pip install -e pipeline. No dependencies listed here; they live in requirements.txt.",
+      "functions": []
+    },
+    {
+      "path": "pipeline/src/credguard/__init__.py",
+      "layer": "pipeline",
+      "type": "python",
+      "purpose": "Package marker for credguard.",
+      "status": "done",
+      "depends_on": [],
+      "produces": [],
+      "notes": "Empty apart from the docstring.",
+      "functions": []
+    },
+    {
+      "path": "pipeline/src/credguard/db.py",
+      "layer": "pipeline",
+      "type": "python",
+      "purpose": "Database access: SQLAlchemy engine from infra/.env and a runner for pipeline/sql files.",
+      "status": "done",
+      "depends_on": [
+        "infra/.env",
+        "pipeline/sql/"
+      ],
+      "produces": [],
+      "notes": "Constants ROOT (repo root, parents[3] of this file) and SQL_DIR (pipeline/sql). Shared by every module that touches the database.",
+      "functions": [
+        {
+          "name": "get_engine",
+          "signature": "get_engine() -> sqlalchemy.Engine",
+          "summary": "Builds a postgresql+psycopg engine from POSTGRES_* variables.",
+          "params": {},
+          "returns": "An Engine. It doesn't connect until first use.",
+          "raises": [
+            "KeyError if POSTGRES_USER/PASSWORD/DB are missing"
+          ],
+          "notes": "load_dotenv does not override existing env vars, so the environment can point to another server (used for pgserver testing). POSTGRES_HOST defaults to localhost. connect_timeout=5 because a connection to a closed port on this Windows machine otherwise hangs. URL.create escapes special characters in the password."
+        },
+        {
+          "name": "run_sql",
+          "signature": "run_sql(engine: Engine, name: str) -> None",
+          "summary": "Executes every statement in pipeline/sql/<name> in one transaction.",
+          "params": {
+            "engine": "target database",
+            "name": "file name inside pipeline/sql, e.g. '02_staging.sql'"
+          },
+          "returns": "None",
+          "raises": [
+            "psycopg errors propagate; the transaction rolls back"
+          ],
+          "notes": "Uses the raw psycopg cursor without params, because psycopg 3 only allows multiple statements per execute when no parameters are passed."
+        }
+      ]
+    },
+    {
+      "path": "pipeline/src/credguard/ingest.py",
+      "layer": "pipeline",
+      "type": "python",
+      "purpose": "Phase 1 entry point: loads the Sparkov CSVs into raw, then builds staging and core.",
+      "status": "done",
+      "depends_on": [
+        "infra/data/fraudTrain.csv",
+        "infra/data/fraudTest.csv",
+        "pipeline/sql/01_schemas.sql",
+        "pipeline/sql/02_staging.sql",
+        "pipeline/sql/03_core.sql"
+      ],
+      "produces": [
+        "raw.fraud_train",
+        "raw.fraud_test",
+        "staging.transactions",
+        "core.customers",
+        "core.merchants",
+        "core.transactions"
+      ],
+      "notes": "Run: python -m credguard.ingest. About 40 s for 1.85M rows. Rerun-safe: raw is truncated and staging/core are dropped and rebuilt. Constants DATA_DIR and RAW_FILES (table → CSV).",
+      "functions": [
+        {
+          "name": "load_raw",
+          "signature": "load_raw(engine: Engine, data_dir: Path = DATA_DIR) -> dict[str, int]",
+          "summary": "Truncates each raw table and streams its CSV in with Postgres COPY.",
+          "params": {
+            "engine": "target database",
+            "data_dir": "folder holding fraudTrain.csv and fraudTest.csv"
+          },
+          "returns": "Row count per raw table, e.g. {'raw.fraud_train': 1296675, ...}",
+          "raises": [
+            "FileNotFoundError if a CSV is missing"
+          ],
+          "notes": "COPY in 1 MB chunks, with no pandas in the load path. Each file is its own transaction. HEADER true skips the header line; the column order must match 01_schemas.sql."
+        },
+        {
+          "name": "main",
+          "signature": "main() -> None",
+          "summary": "Runs schemas → raw load → staging → core and prints row counts.",
+          "params": {},
+          "returns": "None",
+          "raises": [],
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "path": "pipeline/sql/01_schemas.sql",
+      "layer": "pipeline",
+      "type": "sql",
+      "purpose": "Creates the raw, staging and core schemas and the raw landing tables.",
+      "status": "done",
+      "depends_on": [],
+      "produces": [
+        "schemas raw, staging, core",
+        "raw.fraud_train",
+        "raw.fraud_test"
+      ],
+      "notes": "Raw tables are all text and mirror the CSV column order (the first column, row_id, is the unnamed pandas index). raw.fraud_test is LIKE raw.fraud_train. IF NOT EXISTS, so it is idempotent.",
+      "functions": []
+    },
+    {
+      "path": "pipeline/sql/02_staging.sql",
+      "layer": "pipeline",
+      "type": "sql",
+      "purpose": "raw → staging.transactions: union, cast, clean, deduplicate.",
+      "status": "done",
+      "depends_on": [
+        "raw.fraud_train",
+        "raw.fraud_test"
+      ],
+      "produces": [
+        "staging.transactions"
+      ],
+      "notes": "Adds split ('train'/'test'). Strips the generator prefix 'fraud_' from merchant names, pads zip to 5, renames first/last → first_name/last_name, drops row_id. DISTINCT ON (trans_num), keeping the train copy on a duplicate (there are none in the current data).",
+      "functions": []
+    },
+    {
+      "path": "pipeline/sql/03_core.sql",
+      "layer": "pipeline",
+      "type": "sql",
+      "purpose": "staging → core.customers, core.merchants, core.transactions with keys and checks.",
+      "status": "done",
+      "depends_on": [
+        "staging.transactions"
+      ],
+      "produces": [
+        "core.customers",
+        "core.merchants",
+        "core.transactions"
+      ],
+      "notes": "Drops and rebuilds. customers PK cc_num (latest profile if one varied; none does). merchants identity merchant_id + unique name. transactions PK trans_num, FKs, CHECKs on amt>0, is_fraud in (0,1) and split. category is on transactions because 7 merchants span more than one category.",
+      "functions": []
+    },
+    {
+      "path": "pipeline/tests/test_ingest.py",
+      "layer": "pipeline",
+      "type": "test",
+      "purpose": "Post-load checks: raw counts equal CSV rows, no rows lost across layers, dimension counts, date-ordered split, fraud rate under 1%, padded ZIPs.",
+      "status": "done",
+      "depends_on": [
+        "raw.*",
+        "staging.transactions",
+        "core.*"
+      ],
+      "produces": [],
+      "notes": "Run: pytest pipeline/tests (after ingest). Skips when the database isn't reachable. The expected counts are fixed Sparkov facts: 1,296,675 train, 555,719 test, 999 cards, 693 merchants.",
+      "functions": []
+    },
+    {
+      "path": "pipeline/src/credguard/eda.py",
+      "layer": "pipeline",
+      "type": "python",
+      "purpose": "Read-only EDA queries over core: fraud rate and dollars by dimension, segment risk profiles, fraud bursts per card.",
+      "status": "done",
+      "depends_on": [
+        "core.transactions",
+        "core.customers"
+      ],
+      "produces": [],
+      "notes": "DIMENSIONS maps a name to a SQL expression (hour, weekday, month, category, amount_band, age_band, hour_band, state, gender, city_size). Only whitelisted names reach SQL. Band labels carry a sortable prefix ('1: <10'). Age is computed at transaction time via a LATERAL subquery. Every function defaults to splits=('train',) so the test file stays unseen. Reusable for Phase 3 (fraud $ columns already present).",
+      "functions": [
+        {
+          "name": "fraud_rate_by",
+          "signature": "fraud_rate_by(engine: Engine, *dims: str, splits=('train',)) -> pd.DataFrame",
+          "summary": "Groups transactions by one or more DIMENSIONS and returns txns, frauds, fraud_rate, amt, fraud_amt.",
+          "params": {
+            "engine": "SQLAlchemy engine",
+            "dims": "keys of DIMENSIONS",
+            "splits": "which core.transactions.split values to include"
+          },
+          "returns": "One row per group, sorted by the dims.",
+          "raises": [
+            "KeyError for an unknown dimension"
+          ],
+          "notes": "Numeric columns cast to float/int because Postgres numeric comes back as Decimal."
+        },
+        {
+          "name": "segment_profile",
+          "signature": "segment_profile(engine: Engine, min_txns: int = 500, splits=('train',)) -> pd.DataFrame",
+          "summary": "Category × hour_band × amount_band segments with share_of_fraud_amt, filtered to >= min_txns, sorted by fraud_rate desc.",
+          "params": {
+            "min_txns": "drop segments smaller than this (noisy rates)"
+          },
+          "returns": "fraud_rate_by columns plus share_of_fraud_amt.",
+          "raises": [],
+          "notes": "share_of_fraud_amt is computed before the filter, so it is the share of ALL fraud dollars (the kept segments sum to about 81%)."
+        },
+        {
+          "name": "fraud_bursts",
+          "signature": "fraud_bursts(engine: Engine, splits=('train',)) -> pd.DataFrame",
+          "summary": "One row per card with fraud: frauds, fraud_amt, first_fraud, last_fraud, span_days, max_gap_hours.",
+          "params": {},
+          "returns": "Sorted by frauds desc.",
+          "raises": [],
+          "notes": "max_gap_hours = longest gap between consecutive frauds on the card (lag window); 0 if only one fraud. Used to show every compromised card has one short burst."
+        }
+      ]
+    },
+    {
+      "path": "pipeline/tests/test_eda.py",
+      "layer": "pipeline",
+      "type": "test",
+      "purpose": "EDA checks: groupings add back up to the train row count, groups are unique, bursts cover every train fraud, unknown dimensions raise KeyError.",
+      "status": "done",
+      "depends_on": [
+        "credguard.eda",
+        "core.*"
+      ],
+      "produces": [],
+      "notes": "Skips when the database isn't reachable.",
+      "functions": []
+    },
+    {
+      "path": "analysis/notebooks/01_eda.ipynb",
+      "layer": "analysis",
+      "type": "notebook",
+      "purpose": "Phase 2 EDA: fraud rate and dollars by time, category, amount, customer profile and state; segment risk profiles and concentration; fraud bursts; feature takeaways for Phase 4.",
+      "status": "done",
+      "depends_on": [
+        "credguard.eda",
+        "credguard.db"
+      ],
+      "produces": [],
+      "notes": "fraudTrain only. Executed in place with nbconvert so outputs (static matplotlib/seaborn charts) render on GitHub. Markdown commentary quotes the measured numbers; rerun and recheck the text if the data or queries change.",
+      "functions": []
+    }
+  ]
+}
