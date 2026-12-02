@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "credguard"
+version = "0.1.0"
+description = "Credit card fraud risk intelligence pipeline"
+requires-python = ">=3.11"
+# dependencies live in the root requirements.txt
+
+[tool.setuptools.packages.find]
+where = ["src"]
