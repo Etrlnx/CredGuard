@@ -263,14 +263,14 @@
       "path": "pipeline/src/credguard/eda.py",
       "layer": "pipeline",
       "type": "python",
-      "purpose": "Read-only EDA queries over core: fraud rate and dollars by dimension, segment risk profiles, fraud bursts per card.",
+      "purpose": "Read-only EDA and exposure queries over core: fraud rate and dollars by dimension, dollar exposure with ranks, segment risk profiles, fraud order per card, fraud bursts per card.",
       "status": "done",
       "depends_on": [
         "core.transactions",
         "core.customers"
       ],
       "produces": [],
-      "notes": "DIMENSIONS maps a name to a SQL expression (hour, weekday, month, category, amount_band, age_band, hour_band, state, gender, city_size). Only whitelisted names reach SQL. Band labels carry a sortable prefix ('1: <10'). Age is computed at transaction time via a LATERAL subquery. Every function defaults to splits=('train',) so the test file stays unseen. Reusable for Phase 3 (fraud $ columns already present).",
+      "notes": "DIMENSIONS maps a name to a SQL expression (hour, weekday, month, category, amount_band, age_band, hour_band, state, gender, city_size). Only whitelisted names reach SQL. Band labels carry a sortable prefix ('1: <10'). Age is computed at transaction time via a LATERAL subquery. Every function defaults to splits=('train',) so the test file stays unseen. Used by 01_eda (Phase 2) and 02_exposure (Phase 3).",
       "functions": [
         {
           "name": "fraud_rate_by",
@@ -299,6 +299,31 @@
           "notes": "share_of_fraud_amt is computed before the filter, so it is the share of ALL fraud dollars (the kept segments sum to about 81%)."
         },
         {
+          "name": "exposure_by",
+          "signature": "exposure_by(engine: Engine, *dims: str, splits=('train',)) -> pd.DataFrame",
+          "summary": "fraud_rate_by plus share_of_frauds, share_of_fraud_amt, avg_loss, loss_bps, rank_by_amt, rank_by_count; sorted by fraud_amt desc.",
+          "params": {
+            "dims": "keys of DIMENSIONS",
+            "splits": "core.transactions.split values"
+          },
+          "returns": "One row per group, largest fraud $ first.",
+          "raises": [
+            "KeyError for an unknown dimension"
+          ],
+          "notes": "Pandas on top of fraud_rate_by, no extra SQL. avg_loss is NaN (not inf) for groups with no fraud. loss_bps = fraud $ per $10k of spend. Ranks use method='min'. No size filter, unlike segment_profile."
+        },
+        {
+          "name": "fraud_sequence",
+          "signature": "fraud_sequence(engine: Engine, splits=('train',)) -> pd.DataFrame",
+          "summary": "Every fraud transaction with cc_num, trans_ts, category, amt, seq (1..n on its card), card_frauds and cum_amt.",
+          "params": {
+            "splits": "core.transactions.split values"
+          },
+          "returns": "Sorted by cc_num, seq.",
+          "raises": [],
+          "notes": "SQL window functions (row_number, count, running sum) over PARTITION BY cc_num ORDER BY trans_ts, trans_num (trans_num breaks timestamp ties). Used for the 'loss avoided if the card is blocked after its k-th fraud' curve."
+        },
+        {
           "name": "fraud_bursts",
           "signature": "fraud_bursts(engine: Engine, splits=('train',)) -> pd.DataFrame",
           "summary": "One row per card with fraud: frauds, fraud_amt, first_fraud, last_fraud, span_days, max_gap_hours.",
@@ -313,7 +338,7 @@
       "path": "pipeline/tests/test_eda.py",
       "layer": "pipeline",
       "type": "test",
-      "purpose": "EDA checks: groupings add back up to the train row count, groups are unique, bursts cover every train fraud, unknown dimensions raise KeyError.",
+      "purpose": "EDA and exposure checks: groupings add up to the train row count, unique groups, bursts cover every fraud, exposure shares sum to 1 and sort by $, fraud_sequence runs 1..n per card and its running total matches fraud_bursts, unknown dimensions raise KeyError.",
       "status": "done",
       "depends_on": [
         "credguard.eda",
@@ -336,6 +361,20 @@
       "produces": [],
       "notes": "fraudTrain only. Executed in place with nbconvert so outputs (static matplotlib/seaborn charts) render on GitHub. Markdown commentary quotes the measured numbers; rerun and recheck the text if the data or queries change.",
       "functions": []
+    },
+    {
+      "path": "analysis/notebooks/02_exposure.ipynb",
+      "layer": "analysis",
+      "type": "notebook",
+      "purpose": "Phase 3 financial exposure: headline loss, loss per fraud and concentration, count vs. dollar ranking (amount band, category), segment exposure vs. genuine friction, monthly exposure, per-card exposure and loss avoided by stopping bursts early.",
+      "status": "done",
+      "depends_on": [
+        "credguard.eda",
+        "credguard.db"
+      ],
+      "produces": [],
+      "functions": [],
+      "notes": "fraudTrain only. Executed in place with nbconvert. Markdown quotes measured numbers; recheck if data or queries change. Small pandas steps (cumulative shares, stop-after-k curve) stay in the notebook; move them to eda.py if Phase 7 reuses them."
     }
   ]
 }

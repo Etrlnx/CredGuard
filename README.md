@@ -214,7 +214,7 @@ flowchart TB
 | 0 | Environment | PostgreSQL running in Docker | `infra/` | — |
 | 1 | Ingest | `raw` → `staging` → `core` schemas | `pipeline/sql/`, `ingest.py` | — |
 | 2 | EDA and risk patterns | Fraud rates by hour, category, amount, age, region; segment profiles; fraud bursts per card | `eda.py` | `01_eda` |
-| 3 | Financial exposure | Fraud dollars by segment | `pipeline/sql/` | `02_exposure` |
+| 3 | Financial exposure | Fraud dollars by segment, count vs. dollar ranking, loss avoided by stopping bursts early | `eda.py` | `02_exposure` |
 | 4 | Feature engineering | `features.transaction_features` | `pipeline/sql/`, `features.py` | `03_features` |
 | 5 | Baselines | Rules, Logistic Regression, Random Forest | `train.py`, `evaluate.py` | `04_baselines` |
 | 6 | Advanced model | Tuned XGBoost (class weights) | `train.py` | `05_xgboost` |
