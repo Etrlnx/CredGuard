@@ -859,6 +859,17 @@
           "notes": "The policy is logged before test is scored. About 2 min with XGB_DEVICE=cuda."
         },
         {
+          "name": "load_frozen",
+          "signature": "load_frozen() -> tuple",
+          "summary": "The latest run in credguard-decision: (XGBoost model via mlflow.xgboost.load_model, policy dict from policy.json, run_id).",
+          "params": {},
+          "returns": "(XGBClassifier, dict, str)",
+          "raises": [
+            "RuntimeError if no run exists (run python -m credguard.decide first)"
+          ],
+          "notes": "Used by 07_explainability and score.py (Phase 9). The loaded booster keeps device cuda if frozen on GPU; predicting CPU data logs a harmless device-mismatch warning."
+        },
+        {
           "name": "main",
           "signature": "main() -> None",
           "summary": "CLI: run() and print validation and test tables.",
@@ -899,6 +910,77 @@
       "produces": [],
       "functions": [],
       "notes": "Run python -m credguard.decide first: loads the latest credguard-decision run (policy.json + XGB model), refits LR/RF, checks the policy reproduces on validation, then applies it to test. Executed with XGB_DEVICE=cuda and nbconvert timeout 1800 (about 3 min incl. SMOTE fits). Colours: models as 04-05; policies #e87ba4 / #008300 / #4a3aa7 (validated palette slots 5-7); actions #f0efec / #fab219 / #d03b3b. Markdown quotes measured numbers; recheck if the run changes."
+    },
+    {
+      "path": "pipeline/src/credguard/explain.py",
+      "layer": "pipeline",
+      "type": "module",
+      "purpose": "Phase 8: exact TreeSHAP contributions from XGBoost and plain-language reason codes per alert.",
+      "status": "done",
+      "depends_on": [
+        "xgboost",
+        "pandas",
+        "numpy"
+      ],
+      "produces": [],
+      "functions": [
+        {
+          "name": "shap_values",
+          "signature": "shap_values(model: xgb.XGBClassifier, X: pd.DataFrame) -> pd.DataFrame",
+          "summary": "booster.predict(DMatrix(X, enable_categorical=True), pred_contribs=True) as a DataFrame with the feature columns plus 'base'; rows sum to the raw margin (log-odds).",
+          "params": {
+            "X": "rows with the model's features (category as pandas category)"
+          },
+          "returns": "DataFrame (n, n_features + 1)",
+          "raises": [],
+          "notes": "Same algorithm as shap.TreeExplainer, but native to XGBoost 3.x categoricals (no shap/xgboost version coupling). About 50 s for 225k rows x 2,103 trees."
+        },
+        {
+          "name": "reason_codes",
+          "signature": "reason_codes(X: pd.DataFrame, shap: pd.DataFrame, top: int = 3) -> pd.DataFrame",
+          "summary": "Per row, the `top` features with the largest positive SHAP, rendered with REASONS from the row's values; columns reason_1..reason_top; missing when fewer features push up.",
+          "params": {
+            "top": "number of reasons"
+          },
+          "returns": "DataFrame of strings (NaN for missing)",
+          "raises": [
+            "KeyError if a feature has no REASONS entry"
+          ],
+          "notes": "Meant for alerts only (score.py calls it on declines and step-ups)."
+        }
+      ],
+      "notes": "REASONS: one lambda per MODEL_FEATURE (test_explain checks coverage); neutral wording (states the fact that pushed the score up, not a direction). _secs formats durations."
+    },
+    {
+      "path": "pipeline/tests/test_explain.py",
+      "layer": "pipeline",
+      "type": "test",
+      "purpose": "SHAP rows add up to the XGBoost margin on a toy categorical model; reason_codes picks the top positive features and leaves a gap when fewer push up; REASONS covers every model feature.",
+      "status": "done",
+      "depends_on": [
+        "credguard.explain",
+        "credguard.train"
+      ],
+      "produces": [],
+      "functions": [],
+      "notes": "No database; about 3 s."
+    },
+    {
+      "path": "analysis/notebooks/07_explainability.ipynb",
+      "layer": "analysis",
+      "type": "notebook",
+      "purpose": "Phase 8: SHAP on the frozen XGBoost model (validation): mean |SHAP| vs. gain, beeswarm, dependence for amt / burst / hour / 24h count, category x amount interaction, waterfalls for a declined fraud, a false decline and a missed fraud, reason codes for all alerts and which top reason predicts real fraud.",
+      "status": "done",
+      "depends_on": [
+        "credguard.explain",
+        "credguard.decide",
+        "credguard.features",
+        "credguard.train",
+        "MLflow run in credguard-decision"
+      ],
+      "produces": [],
+      "functions": [],
+      "notes": "Run python -m credguard.decide first (load_frozen). Executed with XGB_DEVICE=cuda (about 2 min). Validation only; test not used. Colours: XGB #eda100, genuine #9e9e9e, fraud #e34948; shap's own red/blue for beeswarm and waterfalls. Markdown quotes measured numbers."
     }
   ]
 }
