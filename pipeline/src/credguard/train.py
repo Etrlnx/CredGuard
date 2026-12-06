@@ -10,6 +10,7 @@ import mlflow.xgboost
 import numpy as np
 import optuna
 import pandas as pd
+from imblearn.over_sampling import SMOTENC
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
@@ -28,6 +29,7 @@ XGB_EXPERIMENT = "credguard-xgboost"
 OPTUNA_DB = MLRUNS / "optuna.db"
 STUDY = "xgb-valid-pr-auc"
 XGB_DEVICE = os.getenv("XGB_DEVICE", "cpu")  # "cuda" for a GPU: about 8x faster per fit; trees differ slightly
+SMOTE_RATIO = 0.1  # Phase 7 comparison: oversample fraud to 10% of genuine (about 1:10 instead of 1:170)
 
 # new_merchant drifts like a clock (42% train, 14% valid, 9% test) and removing it changed validation PR-AUC
 # by at most 0.002 (Phase 5), so models use every feature except it. It stays in the feature table.
@@ -178,6 +180,16 @@ def run_xgb(train: pd.DataFrame, valid: pd.DataFrame, n_trials: int = 50, log: b
                              "optuna_trials.json")
             mlflow.xgboost.log_model(model, name="model")
     return metrics, model, study
+
+
+def fit_smote(kind: str, train: pd.DataFrame, features=MODEL_FEATURES, ratio: float = SMOTE_RATIO):
+    """Fit 'lr', 'rf' or 'xgb' (tuned params) on SMOTENC-oversampled training rows, class weights switched off."""
+    X, y = SMOTENC(categorical_features=F.CATEGORICAL, sampling_strategy=ratio, random_state=0).fit_resample(
+        train[features], train.is_fraud)
+    if kind == "xgb":
+        X = X.astype({c: train[c].dtype for c in F.CATEGORICAL})  # restore the category codes
+        return make_xgb(**best_xgb_params(load_study()) | {"scale_pos_weight": 1}).fit(X, y)
+    return make_model(kind, features).set_params(clf__class_weight=None).fit(X, y)
 
 
 def main() -> None:

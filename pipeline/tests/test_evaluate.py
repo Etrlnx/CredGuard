@@ -63,3 +63,13 @@ def test_xgb_fits_with_native_category():
     y = ((X.amt > 0.7) | (X.category == "c")).astype(int)
     p = T.make_xgb(n_estimators=20, device="cpu").fit(X, y).predict_proba(X)[:, 1]
     assert p.shape == (300,) and ((p >= 0) & (p <= 1)).all()
+
+
+def test_smote_fit_drops_class_weights():
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.random((400, len(T.MODEL_FEATURES) - 1)), columns=[c for c in T.MODEL_FEATURES if c != "category"])
+    X["category"] = rng.choice(["a", "b"], 400)
+    X["is_fraud"] = (X.amt > 0.95).astype(int)
+    model = T.fit_smote("lr", X, ratio=0.5)
+    assert model.named_steps["clf"].class_weight is None
+    assert model.predict_proba(X[T.MODEL_FEATURES]).shape == (400, 2)
