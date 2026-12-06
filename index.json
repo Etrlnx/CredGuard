@@ -517,7 +517,7 @@
       "path": "pipeline/src/credguard/train.py",
       "layer": "pipeline",
       "type": "python",
-      "purpose": "Phase 5 baselines: EDA rule score, Logistic Regression and Random Forest with class weights, scored on validation at a common alert budget and logged to MLflow. Run: python -m credguard.train",
+      "purpose": "Models: EDA rule score, Logistic Regression and Random Forest baselines (Phase 5) and XGBoost tuned with Optuna (Phase 6), all with class weights, scored on validation at a common alert budget and logged to MLflow. Run: python -m credguard.train baselines | xgb [--trials N]",
       "status": "done",
       "depends_on": [
         "credguard.features",
@@ -526,9 +526,10 @@
       ],
       "produces": [
         "mlruns/mlflow.db (MLflow SQLite tracking store, git-ignored)",
-        "mlruns/artifacts/ (logged models, git-ignored)"
+        "mlruns/artifacts/ (logged models, git-ignored)",
+        "mlruns/optuna.db (Optuna study 'xgb-valid-pr-auc', git-ignored)"
       ],
-      "notes": "Constants: MLRUNS (repo-root mlruns/), EXPERIMENT = 'credguard-baselines', MODEL_FEATURES = features.FEATURES minus new_merchant (17 numeric + category; dropped in Phase 5: drifts like a clock, PR-AUC change <= 0.002), RISKY_CATEGORIES (shopping_net, misc_net, grocery_pos, shopping_pos), RULE_CUTOFF = 3, SKEWED (features log1p-transformed for LR). About 2.5 min end to end (load ~30 s, RF fit ~50 s). Phase 6 (XGBoost) is expected to extend make_model / reuse setup_mlflow.",
+      "notes": "Constants: MLRUNS (repo-root mlruns/), EXPERIMENT = 'credguard-baselines', MODEL_FEATURES = features.FEATURES minus new_merchant (17 numeric + category; dropped in Phase 5: drifts like a clock, PR-AUC change <= 0.002), RISKY_CATEGORIES (shopping_net, misc_net, grocery_pos, shopping_pos), RULE_CUTOFF = 3, SKEWED (features log1p-transformed for LR). About 2.5 min end to end (load ~30 s, RF fit ~50 s). Phase 6 constants: XGB_EXPERIMENT = 'credguard-xgboost', OPTUNA_DB = mlruns/optuna.db, STUDY = 'xgb-valid-pr-auc', XGB_DEVICE = env XGB_DEVICE (default 'cpu'; 'cuda' on the RTX 5070: about 5.5 s vs 45 s per fit; trees differ slightly by device, the logged run and notebook used cuda). 'xgb' with 50 trials takes about 6.5 min on cuda. CLI uses argparse.",
       "functions": [
         {
           "name": "rule_score",
@@ -553,7 +554,7 @@
           "raises": [
             "ValueError for an unknown kind"
           ],
-          "notes": "OneHotEncoder(handle_unknown='ignore'). min_samples_leaf=50 keeps the forest at about 17 MB. No hyperparameter search for baselines."
+          "notes": "OneHotEncoder(handle_unknown='ignore'). min_samples_leaf=50 keeps the forest at about 17 MB. No hyperparameter search for baselines. XGBoost is built separately by make_xgb (native categorical, no pipeline)."
         },
         {
           "name": "setup_mlflow",
@@ -582,13 +583,66 @@
           "notes": "Each MLflow run: tags model/eval_set/operating_point; params n_features, dropped, alert_rate, valid_start and key classifier params; finite metrics; fitted LR/RF via mlflow.sklearn.log_model with skops_trusted_types=['sklearn.tree._tree.Tree'] (MLflow 3.18 saves with skops and refuses tree types otherwise)."
         },
         {
+          "name": "make_xgb",
+          "signature": "make_xgb(**params) -> xgboost.XGBClassifier",
+          "summary": "XGBClassifier with defaults tree_method='hist', enable_categorical=True, eval_metric='aucpr', device=XGB_DEVICE, n_jobs=-1, random_state=0; params override any default.",
+          "params": {
+            "params": "any XGBClassifier argument"
+          },
+          "returns": "unfitted XGBClassifier",
+          "raises": [],
+          "notes": "No sklearn Pipeline: category is used natively (pandas category dtype from features.load; all 14 categories appear in every dataset so codes match). Predicting from pandas on a cuda booster logs a one-time device-mismatch warning; harmless."
+        },
+        {
+          "name": "tune_xgb",
+          "signature": "tune_xgb(train: pd.DataFrame, valid: pd.DataFrame, n_trials: int = 50, features=MODEL_FEATURES) -> optuna.Study",
+          "summary": "Optuna TPE (seed 0) maximising validation PR-AUC; each trial fits up to 3,000 trees with early stopping (100 rounds) on validation and stores the tree count as user attr 'n_estimators'.",
+          "params": {
+            "n_trials": "number of trials"
+          },
+          "returns": "the finished Study (stored in mlruns/optuna.db)",
+          "raises": [],
+          "notes": "Search space: learning_rate 0.01-0.3 log, max_depth 3-10, min_child_weight 1-100 log, subsample 0.5-1, colsample_bytree 0.5-1, reg_lambda 1e-3-10 log, scale_pos_weight 1 to neg/pos (about 170) log. Deletes an existing study of the same name first (rerun-safe). Tuning and early stopping both use validation, so validation metrics of the tuned model are slightly optimistic; test (Phase 7) is the unbiased check."
+        },
+        {
+          "name": "load_study",
+          "signature": "load_study() -> optuna.Study",
+          "summary": "Loads the stored XGBoost study from mlruns/optuna.db.",
+          "params": {},
+          "returns": "Study",
+          "raises": [
+            "KeyError if the study does not exist (run python -m credguard.train xgb first)"
+          ],
+          "notes": "Used by 05_xgboost and later phases to refit the best model without re-tuning."
+        },
+        {
+          "name": "best_xgb_params",
+          "signature": "best_xgb_params(study: optuna.Study) -> dict",
+          "summary": "study.best_params plus n_estimators from the best trial's early stopping.",
+          "params": {},
+          "returns": "dict ready for make_xgb(**params)",
+          "raises": [],
+          "notes": "Current best (2026-12-06): learning_rate 0.0227, max_depth 5, min_child_weight 3.21, subsample 0.917, colsample_bytree 0.886, reg_lambda 0.00167, scale_pos_weight 47.4, n_estimators 2103; validation PR-AUC 0.9899."
+        },
+        {
+          "name": "run_xgb",
+          "signature": "run_xgb(train: pd.DataFrame, valid: pd.DataFrame, n_trials: int = 50, log: bool = True, features=MODEL_FEATURES) -> tuple[pd.Series, XGBClassifier, optuna.Study]",
+          "summary": "tune_xgb, refit best params on train (no eval set), evaluate on valid at the rules' alert rate; optionally log one MLflow run.",
+          "params": {
+            "log": "write the MLflow run"
+          },
+          "returns": "(metrics Series incl. threshold, fitted model, study)",
+          "raises": [],
+          "notes": "MLflow run 'xgb' in experiment credguard-xgboost: tags model/eval_set/operating_point/device; params best params + n_features, n_trials, alert_rate, valid_start; finite metrics; trial table as optuna_trials.json (log_table); model via mlflow.xgboost.log_model."
+        },
+        {
           "name": "main",
           "signature": "main() -> None",
-          "summary": "Loads train + valid, runs and logs run_baselines on MODEL_FEATURES, prints the table.",
+          "summary": "CLI: 'baselines' runs and logs run_baselines; 'xgb' runs and logs run_xgb (--trials, default 50). Prints validation metrics.",
           "params": {},
           "returns": "None",
           "raises": [],
-          "notes": "Test is never loaded."
+          "notes": "Loads train + valid only; test is never loaded."
         }
       ]
     },
@@ -596,7 +650,7 @@
       "path": "pipeline/tests/test_evaluate.py",
       "layer": "pipeline",
       "type": "test",
-      "purpose": "evaluate() against hand counts on a 6-row, 2-card, 2-month example (incl. customers_declined_pct and net loss), the no-alert edge case, threshold_for_alert_rate, rule points, and that both model pipelines fit and score toy data.",
+      "purpose": "evaluate() against hand counts on a 6-row, 2-card, 2-month example (incl. customers_declined_pct and net loss), the no-alert edge case, threshold_for_alert_rate, rule points, that the LR/RF pipelines fit and score toy data, and that make_xgb fits with a native pandas category on CPU.",
       "status": "done",
       "depends_on": [
         "credguard.evaluate",
@@ -620,6 +674,22 @@
       "produces": [],
       "functions": [],
       "notes": "Validation only; test untouched. Refits models with log=False (MLflow runs come from python -m credguard.train). Execute with nbconvert --ExecutePreprocessor.timeout=1800 (about 3 min). Markdown quotes measured numbers; recheck if features or models change. Colours: rules #2a78d6, LR #eb6834, RF #1baf7a (validated for colour-blind separation)."
+    },
+    {
+      "path": "analysis/notebooks/05_xgboost.ipynb",
+      "layer": "analysis",
+      "type": "notebook",
+      "purpose": "Phase 6: Optuna search review (PR-AUC per trial, fANOVA importance, top trials), tuned XGBoost vs. rules/LR/RF at the rules' alert volume, PR curves with zoom, alert-budget sweep RF vs. XGB, misses by amount band, calibration preview, gain importance, takeaways for Phase 7.",
+      "status": "done",
+      "depends_on": [
+        "credguard.train",
+        "credguard.evaluate",
+        "credguard.features",
+        "mlruns/optuna.db"
+      ],
+      "produces": [],
+      "functions": [],
+      "notes": "Reads the stored study (does not re-tune) and refits best params; refits RF with log=False. Run python -m credguard.train xgb first. Executed with XGB_DEVICE=cuda and nbconvert --ExecutePreprocessor.timeout=1800 (about 1.5 min). Validation only. Colours as 04 plus XGBoost #eda100. Markdown quotes measured numbers; recheck if the study is rerun."
     }
   ]
 }
