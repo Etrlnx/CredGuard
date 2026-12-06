@@ -1,6 +1,6 @@
 {
   "_about": "Registry of every code and config file in CredGuard. Read this instead of opening files to learn what exists, what each function does, and how files depend on each other. Update it in the same change as the code.",
-  "last_updated": "2026-12-02",
+  "last_updated": "2026-12-06",
   "schema": {
     "file_entry": {
       "path": "repo-relative path",
@@ -375,6 +375,251 @@
       "produces": [],
       "functions": [],
       "notes": "fraudTrain only. Executed in place with nbconvert. Markdown quotes measured numbers; recheck if data or queries change. Small pandas steps (cumulative shares, stop-after-k curve) stay in the notebook; move them to eda.py if Phase 7 reuses them."
+    },
+    {
+      "path": "pipeline/sql/04_features.sql",
+      "layer": "pipeline",
+      "type": "sql",
+      "purpose": "core -> features.transaction_features: one row per transaction with card-history, card-relative, novelty, compromise and out-of-time risk features.",
+      "status": "done",
+      "depends_on": [
+        "core.transactions",
+        "core.customers"
+      ],
+      "produces": [
+        "features.transaction_features"
+      ],
+      "functions": [],
+      "notes": "Drops and rebuilds (about 2m45s). SET LOCAL work_mem = 256MB for the window sorts. CTEs: base (amount, ln amount, hour, age, haversine distance) -> card (per-card windows: w_card/w_prior ROWS frames ordered by trans_ts, trans_num; w_1h/w_24h RANGE frames; current row subtracted from counts/sums) -> labels (sum/count of is_fraud with RANGE ... '30 days' PRECEDING globally, per category, per merchant) -> risk (smoothed category_risk) -> final select (merchant_risk smoothed toward category_risk, neutral fills, caps). RANGE frames count same-timestamp peers as earlier (rare). Also keeps split, is_fraud, card_txn_index (not a model feature)."
+    },
+    {
+      "path": "pipeline/src/credguard/features.py",
+      "layer": "pipeline",
+      "type": "python",
+      "purpose": "Builds the feature table and loads it with the date-based train / valid / test split. Run: python -m credguard.features",
+      "status": "done",
+      "depends_on": [
+        "pipeline/sql/04_features.sql",
+        "features.transaction_features"
+      ],
+      "produces": [
+        "features.transaction_features"
+      ],
+      "notes": "Constants: VALID_START = 2020-03-21 (last 3 months of fraudTrain); CATEGORICAL = ['category']; NUMERIC (18 features); FEATURES = NUMERIC + CATEGORICAL. card_txn_index is deliberately not in NUMERIC (acts as a clock). The dataset label is computed in SQL (_DATASET CASE expression) so load filters before transfer.",
+      "functions": [
+        {
+          "name": "build",
+          "signature": "build(engine: Engine) -> None",
+          "summary": "Runs 04_features.sql (drop and rebuild).",
+          "params": {},
+          "returns": "None",
+          "raises": [],
+          "notes": "Needs core loaded."
+        },
+        {
+          "name": "load",
+          "signature": "load(engine: Engine, datasets=('train', 'valid', 'test')) -> pd.DataFrame",
+          "summary": "Feature rows for the chosen datasets, with a 'dataset' column, ordered by trans_ts, trans_num.",
+          "params": {
+            "datasets": "any of 'train', 'valid', 'test'"
+          },
+          "returns": "NUMERIC + card_txn_index as float, category as pandas category, plus ids, split, is_fraud.",
+          "raises": [],
+          "notes": "Full load is 1.85M rows (about 45 s); train only about 23 s. Use ('train',) to fit, ('valid',) for every choice, ('test',) once."
+        },
+        {
+          "name": "summary",
+          "signature": "summary(engine: Engine) -> pd.DataFrame",
+          "summary": "txns, frauds, fraud_rate, first_ts, last_ts per dataset, computed in SQL.",
+          "params": {},
+          "returns": "One row per dataset in time order.",
+          "raises": [],
+          "notes": "Cheap check of the split without loading features."
+        },
+        {
+          "name": "main",
+          "signature": "main() -> None",
+          "summary": "build + print summary.",
+          "params": {},
+          "returns": "None",
+          "raises": [],
+          "notes": ""
+        }
+      ]
+    },
+    {
+      "path": "pipeline/tests/test_features.py",
+      "layer": "pipeline",
+      "type": "test",
+      "purpose": "Recomputes card features (gap, 24h count/sum, high-amount count, amt_log_z, category share, new merchant) in pandas for the first fraud card and first clean card with no duplicate timestamps and compares with the table; rechecks category_risk against a direct SQL count of labels at least 30 days old; checks split boundaries and row total.",
+      "status": "done",
+      "depends_on": [
+        "credguard.features",
+        "features.transaction_features",
+        "core.transactions"
+      ],
+      "produces": [],
+      "functions": [],
+      "notes": "Skips when the database or the feature table is missing. expected_card_features() is the independent reference implementation (plain loops over earlier rows)."
+    },
+    {
+      "path": "analysis/notebooks/03_features.ipynb",
+      "layer": "analysis",
+      "type": "notebook",
+      "purpose": "Phase 4: feature catalogue, single-feature ROC/PR-AUC on train vs. valid, compromise signal (fraud rate by high_amt_count_24h), distributions by class, drift across periods (SMD), redundancy (Spearman), modelling takeaways.",
+      "status": "done",
+      "depends_on": [
+        "credguard.features"
+      ],
+      "produces": [],
+      "functions": [],
+      "notes": "Uses labels on train and valid only; test is compared on feature distributions without labels. Execute in place with nbconvert and --ExecutePreprocessor.timeout=1200 (the full load exceeds the default)."
+    },
+    {
+      "path": "pipeline/src/credguard/evaluate.py",
+      "layer": "pipeline",
+      "type": "python",
+      "purpose": "Detection and friction metrics for any fraud score: PR-AUC, precision, recall, dollar recall, FP:TP, alerts per 1,000, % of genuine cards declined per month, fraud $ caught, net loss prevented.",
+      "status": "done",
+      "depends_on": [],
+      "produces": [],
+      "notes": "Pure functions on a DataFrame (needs is_fraud, amt, cc_num, trans_ts) and a score array; no database. Constant FP_COST = 25.0 is a provisional decline cost used only for net_loss_prevented; Phase 7 sets F/f with a sensitivity analysis. PR curves are drawn with sklearn.metrics.precision_recall_curve directly (no wrapper).",
+      "functions": [
+        {
+          "name": "threshold_for_alert_rate",
+          "signature": "threshold_for_alert_rate(score, rate: float) -> float",
+          "summary": "Score cutoff that flags about `rate` of transactions (the 1 - rate quantile).",
+          "params": {
+            "score": "array of model scores",
+            "rate": "alert budget as a fraction, e.g. 0.0077"
+          },
+          "returns": "float threshold; flag = score >= threshold",
+          "raises": [],
+          "notes": "Ties at the cutoff can flag slightly more than the budget; negligible for continuous model scores. Not meaningful for the 0-4 rule points (use the point cutoff instead)."
+        },
+        {
+          "name": "evaluate",
+          "signature": "evaluate(df: pd.DataFrame, score, threshold: float, fp_cost: float = FP_COST) -> dict",
+          "summary": "PR-AUC of the score plus metrics for flag = score >= threshold.",
+          "params": {
+            "df": "rows being scored, same order as score",
+            "score": "model score or rule points",
+            "threshold": "flag cutoff",
+            "fp_cost": "$ cost per false positive for net_loss_prevented"
+          },
+          "returns": "dict: pr_auc, precision, recall, dollar_recall, fp_per_tp, alerts_per_1000, customers_declined_pct, fraud_amt_caught, net_loss_prevented",
+          "raises": [],
+          "notes": "customers_declined_pct: per calendar month, the share of cards with genuine txns that had at least one genuine txn flagged, averaged over months (partial months at the period edges count as months). precision is 0 and fp_per_tp is inf when nothing (or no fraud) is flagged. MLflow logging skips non-finite values."
+        }
+      ]
+    },
+    {
+      "path": "pipeline/src/credguard/train.py",
+      "layer": "pipeline",
+      "type": "python",
+      "purpose": "Phase 5 baselines: EDA rule score, Logistic Regression and Random Forest with class weights, scored on validation at a common alert budget and logged to MLflow. Run: python -m credguard.train",
+      "status": "done",
+      "depends_on": [
+        "credguard.features",
+        "credguard.evaluate",
+        "features.transaction_features"
+      ],
+      "produces": [
+        "mlruns/mlflow.db (MLflow SQLite tracking store, git-ignored)",
+        "mlruns/artifacts/ (logged models, git-ignored)"
+      ],
+      "notes": "Constants: MLRUNS (repo-root mlruns/), EXPERIMENT = 'credguard-baselines', MODEL_FEATURES = features.FEATURES minus new_merchant (17 numeric + category; dropped in Phase 5: drifts like a clock, PR-AUC change <= 0.002), RISKY_CATEGORIES (shopping_net, misc_net, grocery_pos, shopping_pos), RULE_CUTOFF = 3, SKEWED (features log1p-transformed for LR). About 2.5 min end to end (load ~30 s, RF fit ~50 s). Phase 6 (XGBoost) is expected to extend make_model / reuse setup_mlflow.",
+      "functions": [
+        {
+          "name": "rule_score",
+          "signature": "rule_score(df: pd.DataFrame) -> pd.Series",
+          "summary": "0-4 rule points: amt >= 250, is_night, category in RISKY_CATEGORIES, high_amt_count_24h >= 2.",
+          "params": {
+            "df": "feature rows"
+          },
+          "returns": "int Series aligned with df",
+          "raises": [],
+          "notes": "No fitting. Cutoff 3 picked on train (8.2 alerts/1000, precision 0.49, recall 0.69). Its alert rate on validation (7.7/1000) is the common budget for model comparison."
+        },
+        {
+          "name": "make_model",
+          "signature": "make_model(kind: str, features=MODEL_FEATURES) -> sklearn.pipeline.Pipeline",
+          "summary": "Unfitted pipeline: 'lr' = log1p(SKEWED)+scale, scale others, one-hot category, LogisticRegression(class_weight='balanced', max_iter=2000); 'rf' = numeric passthrough + one-hot, RandomForestClassifier(200 trees, min_samples_leaf=50, class_weight='balanced_subsample', n_jobs=-1, random_state=0).",
+          "params": {
+            "kind": "'lr' or 'rf'",
+            "features": "column list; must include 'category'"
+          },
+          "returns": "Pipeline with steps 'pre' (ColumnTransformer) and 'clf'",
+          "raises": [
+            "ValueError for an unknown kind"
+          ],
+          "notes": "OneHotEncoder(handle_unknown='ignore'). min_samples_leaf=50 keeps the forest at about 17 MB. No hyperparameter search for baselines."
+        },
+        {
+          "name": "setup_mlflow",
+          "signature": "setup_mlflow(experiment: str = EXPERIMENT) -> None",
+          "summary": "Sets the tracking URI to sqlite:///<repo>/mlruns/mlflow.db, creates the experiment with artifacts in mlruns/artifacts if needed, and selects it.",
+          "params": {
+            "experiment": "experiment name"
+          },
+          "returns": "None",
+          "raises": [],
+          "notes": "Absolute paths, so notebooks (cwd analysis/notebooks) and the CLI log to the same store. UI: mlflow ui --backend-store-uri sqlite:///mlruns/mlflow.db (from the repo root)."
+        },
+        {
+          "name": "run_baselines",
+          "signature": "run_baselines(train: pd.DataFrame, valid: pd.DataFrame, features=MODEL_FEATURES, log: bool = True, tag: str = '') -> tuple[pd.DataFrame, dict]",
+          "summary": "Fits LR and RF on train, scores rules + models on valid, sets each model's threshold to the rules' validation alert rate, evaluates all three; optionally logs one MLflow run per model.",
+          "params": {
+            "train": "fit rows",
+            "valid": "evaluation rows",
+            "features": "model columns",
+            "log": "write MLflow runs",
+            "tag": "suffix for MLflow run names"
+          },
+          "returns": "(results: one row per model with threshold + evaluate() metrics, scores: {'rules'|'lr'|'rf': validation score array})",
+          "raises": [],
+          "notes": "Each MLflow run: tags model/eval_set/operating_point; params n_features, dropped, alert_rate, valid_start and key classifier params; finite metrics; fitted LR/RF via mlflow.sklearn.log_model with skops_trusted_types=['sklearn.tree._tree.Tree'] (MLflow 3.18 saves with skops and refuses tree types otherwise)."
+        },
+        {
+          "name": "main",
+          "signature": "main() -> None",
+          "summary": "Loads train + valid, runs and logs run_baselines on MODEL_FEATURES, prints the table.",
+          "params": {},
+          "returns": "None",
+          "raises": [],
+          "notes": "Test is never loaded."
+        }
+      ]
+    },
+    {
+      "path": "pipeline/tests/test_evaluate.py",
+      "layer": "pipeline",
+      "type": "test",
+      "purpose": "evaluate() against hand counts on a 6-row, 2-card, 2-month example (incl. customers_declined_pct and net loss), the no-alert edge case, threshold_for_alert_rate, rule points, and that both model pipelines fit and score toy data.",
+      "status": "done",
+      "depends_on": [
+        "credguard.evaluate",
+        "credguard.train"
+      ],
+      "produces": [],
+      "functions": [],
+      "notes": "No database needed; runs in about 2 s."
+    },
+    {
+      "path": "analysis/notebooks/04_baselines.ipynb",
+      "layer": "analysis",
+      "type": "notebook",
+      "purpose": "Phase 5: rules baseline and its cutoff, LR/RF vs. rules on validation at the rules' alert volume, PR curves, alert-budget sweep (recall, $ recall, card-level friction), new_merchant ablation, misses by amount band, RF impurity importance, takeaways.",
+      "status": "done",
+      "depends_on": [
+        "credguard.train",
+        "credguard.evaluate",
+        "credguard.features"
+      ],
+      "produces": [],
+      "functions": [],
+      "notes": "Validation only; test untouched. Refits models with log=False (MLflow runs come from python -m credguard.train). Execute with nbconvert --ExecutePreprocessor.timeout=1800 (about 3 min). Markdown quotes measured numbers; recheck if features or models change. Colours: rules #2a78d6, LR #eb6834, RF #1baf7a (validated for colour-blind separation)."
     }
   ]
 }
