@@ -170,6 +170,17 @@ def run(log: bool = True, costs=COSTS) -> tuple[pd.DataFrame, pd.DataFrame, dict
     return res_valid, res_test, policy
 
 
+def load_frozen() -> tuple:
+    """The latest frozen decision run: (XGBoost model, policy dict, run_id)."""
+    T.setup_mlflow(DECISION_EXPERIMENT)
+    runs = mlflow.search_runs(experiment_names=[DECISION_EXPERIMENT], order_by=["start_time DESC"], max_results=1)
+    if runs.empty:
+        raise RuntimeError("no frozen policy: run python -m credguard.decide first")
+    run_id = runs.run_id.iloc[0]
+    return (mlflow.xgboost.load_model(f"runs:/{run_id}/model"), mlflow.artifacts.load_dict(f"runs:/{run_id}/policy.json"),
+            run_id)
+
+
 def main() -> None:
     """CLI: run the decision analysis, log the frozen policy to MLflow and print validation and test tables."""
     res_valid, res_test, policy = run()
