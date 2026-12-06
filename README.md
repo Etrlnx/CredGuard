@@ -90,7 +90,7 @@ flowchart TB
     ML["<b>Modelling</b><br/>scikit-learn · XGBoost<br/>Optuna · imbalanced-learn"]
     TRK["<b>Experiment Tracking</b><br/>MLflow"]
     DEC["<b>Decisioning and Explainability</b><br/>Calibrated costs · SHAP reason codes"]
-    REP["<b>Analysis and Reporting</b><br/>Jupyter · Matplotlib<br/>Seaborn · Plotly"]
+    REP["<b>Analysis and Reporting</b><br/>Jupyter · Matplotlib · Seaborn"]
 
     SRC --> DE
     DE --> ML
@@ -421,7 +421,7 @@ Each alert in `core.risk_scores` carries three reason codes, for example: *"4 ot
 | Tuning | Optuna | Optuna with distributed trials |
 | Tracking | MLflow (local SQLite store) | MLflow tracking server + model registry |
 | Explainability | SHAP (XGBoost TreeSHAP) | SHAP |
-| Visualisation | Matplotlib, Seaborn, Plotly | Dashboard |
+| Visualisation | Matplotlib, Seaborn | Dashboard |
 | Scoring | Batch script → PostgreSQL | Real-time API (candidate: FastAPI) |
 | Environment | Docker (database), Jupyter, Git | Fully containerised, CI/CD |
 

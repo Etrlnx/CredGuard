@@ -1,7 +1,7 @@
 services:
   postgres:
     image: postgres:17
-    container_name: credit_risk_db
+    container_name: credguard_db
     env_file: .env
     ports:
       - "${POSTGRES_PORT:-5432}:5432"

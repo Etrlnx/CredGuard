@@ -1,6 +1,6 @@
 # Data Dictionary
 
-All tables live in the PostgreSQL database (`credit_risk_db`). `raw` and `staging` are intermediate and rebuilt by `python -m credguard.ingest`; the tables below are the ones the analysis uses.
+All tables live in the PostgreSQL database named by `POSTGRES_DB` in `infra/.env` (container `credguard_db`). `raw` and `staging` are intermediate and rebuilt by `python -m credguard.ingest`; the tables below are the ones the analysis uses.
 
 ## Source
 

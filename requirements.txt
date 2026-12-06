@@ -11,12 +11,11 @@ xgboost
 imbalanced-learn
 optuna
 shap
-mlflow
+mlflow>=3  # log_model(name=...) and logged models are MLflow 3 APIs
 
 # viz + notebooks
 matplotlib
 seaborn
-plotly
 jupyter
 ipykernel
 
