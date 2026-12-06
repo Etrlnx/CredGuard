@@ -861,13 +861,13 @@
         {
           "name": "load_frozen",
           "signature": "load_frozen() -> tuple",
-          "summary": "The latest run in credguard-decision: (XGBoost model via mlflow.xgboost.load_model, policy dict from policy.json, run_id).",
+          "summary": "The latest run in credguard-decision: (XGBoost model via mlflow.xgboost.load_model with device set to train.XGB_DEVICE, policy dict from policy.json, run_id).",
           "params": {},
           "returns": "(XGBClassifier, dict, str)",
           "raises": [
             "RuntimeError if no run exists (run python -m credguard.decide first)"
           ],
-          "notes": "Used by 07_explainability and score.py (Phase 9). The loaded booster keeps device cuda if frozen on GPU; predicting CPU data logs a harmless device-mismatch warning."
+          "notes": "Used by 07_explainability and score.py. set_params(device=XGB_DEVICE) also updates the booster, so a model frozen on GPU predicts on CPU without the device-mismatch warning."
         },
         {
           "name": "main",
@@ -981,6 +981,90 @@
       "produces": [],
       "functions": [],
       "notes": "Run python -m credguard.decide first (load_frozen). Executed with XGB_DEVICE=cuda (about 2 min). Validation only; test not used. Colours: XGB #eda100, genuine #9e9e9e, fraud #e34948; shap's own red/blue for beeswarm and waterfalls. Markdown quotes measured numbers."
+    },
+    {
+      "path": "pipeline/sql/05_risk_scores.sql",
+      "layer": "pipeline",
+      "type": "sql",
+      "purpose": "DDL for core.risk_scores: one row per scored transaction (run_id, score, p_fraud, action, reason_1..3, scored_at).",
+      "status": "done",
+      "depends_on": [],
+      "produces": [
+        "core.risk_scores"
+      ],
+      "functions": [],
+      "notes": "CREATE TABLE IF NOT EXISTS (kept across runs; score.py replaces only the rows it scores). No FK to core.transactions, so 03_core.sql can still drop and rebuild core. action CHECK in (approve, step_up, decline)."
+    },
+    {
+      "path": "pipeline/src/credguard/score.py",
+      "layer": "pipeline",
+      "type": "module",
+      "purpose": "Phase 9: batch scoring with the frozen model and policy into core.risk_scores, with reason codes for every alert. Run: python -m credguard.score [--datasets test].",
+      "status": "done",
+      "depends_on": [
+        "credguard.decide",
+        "credguard.explain",
+        "credguard.features",
+        "credguard.db",
+        "MLflow run in credguard-decision"
+      ],
+      "produces": [
+        "core.risk_scores"
+      ],
+      "functions": [
+        {
+          "name": "score",
+          "signature": "score(df: pd.DataFrame, model, policy: dict) -> pd.DataFrame",
+          "summary": "Raw score, calibrated p (policy calibration for policy['model']), action under policy['recommended'] as text, and explain.reason_codes for alerts only.",
+          "params": {
+            "df": "feature rows (features.load) with trans_num, amt and policy['features']",
+            "model": "fitted XGBClassifier",
+            "policy": "frozen policy dict (policy.json)"
+          },
+          "returns": "DataFrame with COLUMNS (trans_num, score, p_fraud, action, reason_1..3), same row order as df",
+          "raises": [],
+          "notes": "SHAP only on alerts (a few thousand rows), so scoring test takes about 30 s on CPU."
+        },
+        {
+          "name": "write",
+          "signature": "write(engine: Engine, scored: pd.DataFrame, run_id: str) -> None",
+          "summary": "Ensure the table (05_risk_scores.sql), COPY rows into a temp table, delete matching trans_nums from core.risk_scores and insert, in one transaction.",
+          "params": {
+            "scored": "output of score()",
+            "run_id": "MLflow run id stored with each row"
+          },
+          "returns": "None",
+          "raises": [],
+          "notes": "NaN reasons become NULL."
+        },
+        {
+          "name": "main",
+          "signature": "main() -> None",
+          "summary": "CLI: --datasets (train / valid / test, default test), load_frozen, score, write, print the action mix.",
+          "params": {},
+          "returns": "None",
+          "raises": [
+            "RuntimeError from load_frozen if no decision run exists"
+          ],
+          "notes": "train rows are in-sample for the model."
+        }
+      ],
+      "notes": "ACTION_NAMES maps decide.APPROVE/STEP_UP/DECLINE to approve/step_up/decline. Verified 2026-12-06: the 555,719 test rows reproduce the frozen test cost exactly ($9,770.82)."
+    },
+    {
+      "path": "pipeline/tests/test_score.py",
+      "layer": "pipeline",
+      "type": "test",
+      "purpose": "score() on a toy XGB model and a 'tiers' policy: columns and order, actions equal decide.tier_actions, reason codes on alerts only.",
+      "status": "done",
+      "depends_on": [
+        "credguard.score",
+        "credguard.decide",
+        "credguard.train"
+      ],
+      "produces": [],
+      "functions": [],
+      "notes": "No database; write() is checked by the real run instead (it touches core.risk_scores)."
     }
   ]
 }
