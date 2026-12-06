@@ -48,7 +48,7 @@
       "path": "infra/docker-compose.yml",
       "layer": "infra",
       "type": "config",
-      "purpose": "Runs PostgreSQL 17 in a container named credit_risk_db for local development.",
+      "purpose": "Runs PostgreSQL 17 in a container named credguard_db for local development.",
       "status": "done",
       "depends_on": [
         "infra/.env"
