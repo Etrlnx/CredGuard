@@ -483,7 +483,7 @@
       "status": "done",
       "depends_on": [],
       "produces": [],
-      "notes": "Pure functions on a DataFrame (needs is_fraud, amt, cc_num, trans_ts) and a score array; no database. Constant FP_COST = 25.0 is a provisional decline cost used only for net_loss_prevented; Phase 7 sets F/f with a sensitivity analysis. PR curves are drawn with sklearn.metrics.precision_recall_curve directly (no wrapper).",
+      "notes": "Pure functions on a DataFrame (needs is_fraud, amt, cc_num, trans_ts) and a score array; no database. Constant FP_COST = 25.0 is the decline cost used only for net_loss_prevented (same value as decide.COSTS['F']). PR curves are drawn with sklearn.metrics.precision_recall_curve directly (no wrapper).",
       "functions": [
         {
           "name": "threshold_for_alert_rate",
@@ -496,6 +496,17 @@
           "returns": "float threshold; flag = score >= threshold",
           "raises": [],
           "notes": "Ties at the cutoff can flag slightly more than the budget; negligible for continuous model scores. Not meaningful for the 0-4 rule points (use the point cutoff instead)."
+        },
+        {
+          "name": "card_month_rate",
+          "signature": "card_month_rate(df: pd.DataFrame, flag) -> float",
+          "summary": "Share of genuine card-months with at least one flagged genuine txn, averaged over months.",
+          "params": {
+            "flag": "boolean array aligned with df (e.g. score >= t, or action == DECLINE)"
+          },
+          "returns": "float in [0, 1]",
+          "raises": [],
+          "notes": "Extracted in Phase 7 so evaluate() and decide.decision_metrics share it (declines and step-ups)."
         },
         {
           "name": "evaluate",
@@ -517,19 +528,20 @@
       "path": "pipeline/src/credguard/train.py",
       "layer": "pipeline",
       "type": "python",
-      "purpose": "Models: EDA rule score, Logistic Regression and Random Forest baselines (Phase 5) and XGBoost tuned with Optuna (Phase 6), all with class weights, scored on validation at a common alert budget and logged to MLflow. Run: python -m credguard.train baselines | xgb [--trials N]",
+      "purpose": "Models: EDA rule score, Logistic Regression and Random Forest baselines (Phase 5) and XGBoost tuned with Optuna (Phase 6), all with class weights, plus the Phase 7 SMOTE variant, scored on validation at a common alert budget and logged to MLflow. Run: python -m credguard.train baselines | xgb [--trials N]",
       "status": "done",
       "depends_on": [
-        "credguard.features",
         "credguard.evaluate",
-        "features.transaction_features"
+        "credguard.features",
+        "features.transaction_features",
+        "imbalanced-learn"
       ],
       "produces": [
         "mlruns/mlflow.db (MLflow SQLite tracking store, git-ignored)",
         "mlruns/artifacts/ (logged models, git-ignored)",
         "mlruns/optuna.db (Optuna study 'xgb-valid-pr-auc', git-ignored)"
       ],
-      "notes": "Constants: MLRUNS (repo-root mlruns/), EXPERIMENT = 'credguard-baselines', MODEL_FEATURES = features.FEATURES minus new_merchant (17 numeric + category; dropped in Phase 5: drifts like a clock, PR-AUC change <= 0.002), RISKY_CATEGORIES (shopping_net, misc_net, grocery_pos, shopping_pos), RULE_CUTOFF = 3, SKEWED (features log1p-transformed for LR). About 2.5 min end to end (load ~30 s, RF fit ~50 s). Phase 6 constants: XGB_EXPERIMENT = 'credguard-xgboost', OPTUNA_DB = mlruns/optuna.db, STUDY = 'xgb-valid-pr-auc', XGB_DEVICE = env XGB_DEVICE (default 'cpu'; 'cuda' on the RTX 5070: about 5.5 s vs 45 s per fit; trees differ slightly by device, the logged run and notebook used cuda). 'xgb' with 50 trials takes about 6.5 min on cuda. CLI uses argparse.",
+      "notes": "Constants: MLRUNS (repo-root mlruns/), EXPERIMENT = 'credguard-baselines', MODEL_FEATURES = features.FEATURES minus new_merchant (17 numeric + category; dropped in Phase 5: drifts like a clock, PR-AUC change <= 0.002), RISKY_CATEGORIES (shopping_net, misc_net, grocery_pos, shopping_pos), RULE_CUTOFF = 3, SKEWED (features log1p-transformed for LR). About 2.5 min end to end (load ~30 s, RF fit ~50 s). Phase 6 constants: XGB_EXPERIMENT = 'credguard-xgboost', OPTUNA_DB = mlruns/optuna.db, STUDY = 'xgb-valid-pr-auc', XGB_DEVICE = env XGB_DEVICE (default 'cpu'; 'cuda' on the RTX 5070: about 5.5 s vs 45 s per fit; trees differ slightly by device, the logged run and notebook used cuda). 'xgb' with 50 trials takes about 6.5 min on cuda. CLI uses argparse. SMOTE_RATIO = 0.1 (Phase 7 comparison only; SMOTE was rejected, class weights kept).",
       "functions": [
         {
           "name": "rule_score",
@@ -636,6 +648,20 @@
           "notes": "MLflow run 'xgb' in experiment credguard-xgboost: tags model/eval_set/operating_point/device; params best params + n_features, n_trials, alert_rate, valid_start; finite metrics; trial table as optuna_trials.json (log_table); model via mlflow.xgboost.log_model."
         },
         {
+          "name": "fit_smote",
+          "signature": "fit_smote(kind: str, train: pd.DataFrame, features=MODEL_FEATURES, ratio: float = SMOTE_RATIO)",
+          "summary": "Fit 'lr', 'rf' or 'xgb' on SMOTENC-oversampled training rows (fraud raised to ratio x genuine) with class weights switched off.",
+          "params": {
+            "kind": "'lr' | 'rf' | 'xgb'",
+            "ratio": "SMOTENC sampling_strategy"
+          },
+          "returns": "fitted Pipeline (lr/rf) or XGBClassifier (xgb)",
+          "raises": [
+            "ValueError for an unknown kind (from make_model)"
+          ],
+          "notes": "Resamples training rows only (validation untouched). XGB uses best_xgb_params(load_study()) with scale_pos_weight = 1 and the category dtype restored after SMOTENC. Used by 06_decision §8; not logged to MLflow."
+        },
+        {
           "name": "main",
           "signature": "main() -> None",
           "summary": "CLI: 'baselines' runs and logs run_baselines; 'xgb' runs and logs run_xgb (--trials, default 50). Prints validation metrics.",
@@ -650,7 +676,7 @@
       "path": "pipeline/tests/test_evaluate.py",
       "layer": "pipeline",
       "type": "test",
-      "purpose": "evaluate() against hand counts on a 6-row, 2-card, 2-month example (incl. customers_declined_pct and net loss), the no-alert edge case, threshold_for_alert_rate, rule points, that the LR/RF pipelines fit and score toy data, and that make_xgb fits with a native pandas category on CPU.",
+      "purpose": "evaluate() against hand counts on a 6-row, 2-card, 2-month example (incl. customers_declined_pct and net loss), the no-alert edge case, threshold_for_alert_rate, rule points, that the LR/RF pipelines fit and score toy data, that make_xgb fits with a native pandas category on CPU, and that fit_smote fits LR without class weights.",
       "status": "done",
       "depends_on": [
         "credguard.evaluate",
@@ -690,6 +716,189 @@
       "produces": [],
       "functions": [],
       "notes": "Reads the stored study (does not re-tune) and refits best params; refits RF with log=False. Run python -m credguard.train xgb first. Executed with XGB_DEVICE=cuda and nbconvert --ExecutePreprocessor.timeout=1800 (about 1.5 min). Validation only. Colours as 04 plus XGBoost #eda100. Markdown quotes measured numbers; recheck if the study is rerun."
+    },
+    {
+      "path": "pipeline/src/credguard/decide.py",
+      "layer": "pipeline",
+      "type": "module",
+      "purpose": "Phase 7 decision layer: dollar costs for approve / step-up / decline, three policies (single threshold, two cutoffs, expected-cost rule with isotonic calibration) tuned on validation, frozen in MLflow with the XGBoost model, and reported once on test. Run: python -m credguard.decide",
+      "status": "done",
+      "depends_on": [
+        "credguard.train",
+        "credguard.features",
+        "credguard.evaluate",
+        "credguard.db",
+        "mlflow",
+        "scikit-learn"
+      ],
+      "produces": [
+        "MLflow experiment credguard-decision: run 'policy' with policy.json, the XGB model, valid_results.json, test_results.json, valid_*/test_* metrics"
+      ],
+      "functions": [
+        {
+          "name": "realized_cost",
+          "signature": "realized_cost(y, amt, action, costs=COSTS) -> tuple[float, float]",
+          "summary": "(fraud loss, friction) of actions on labelled txns: approved fraud A, stepped-up fraud (1-s)·A, genuine decline F, genuine step-up f.",
+          "params": {},
+          "returns": "(fraud_loss, friction_cost)",
+          "raises": [],
+          "notes": ""
+        },
+        {
+          "name": "tier_actions",
+          "signature": "tier_actions(score, t1: float, t2: float) -> np.ndarray",
+          "summary": "APPROVE / STEP_UP (score >= t1) / DECLINE (score >= t2); t1 == t2 is a plain threshold.",
+          "params": {},
+          "returns": "int array of actions (0, 1, 2)",
+          "raises": [],
+          "notes": ""
+        },
+        {
+          "name": "search_cutoffs",
+          "signature": "search_cutoffs(y, amt, score, costs=COSTS, n_grid: int = 400) -> dict",
+          "summary": "Cheapest (t1, t2) and cheapest single threshold on labelled data, over cuts at log-spaced alert volumes; vectorised with cumulative sums (400x400 grid).",
+          "params": {
+            "n_grid": "number of log-spaced alert volumes (1 txn to all)"
+          },
+          "returns": "{'t1', 't2', 'cost', 'threshold', 'threshold_cost'}",
+          "raises": [],
+          "notes": "Each cut sits halfway between a txn's score and the next lower score, so float noise between runs (cuda vs. cpu prediction, parallel RF sums) can't flip a txn at the cut. inf = nobody. Checked against brute force in test_decide."
+        },
+        {
+          "name": "fit_calibration",
+          "signature": "fit_calibration(score, y) -> dict",
+          "summary": "Isotonic map (out_of_bounds clip) kept as JSON-friendly interpolation points {'x', 'y'}.",
+          "params": {},
+          "returns": "{'x': list, 'y': list}",
+          "raises": [],
+          "notes": ""
+        },
+        {
+          "name": "calibrate",
+          "signature": "calibrate(score, cal: dict) -> np.ndarray",
+          "summary": "np.interp over the map: same result as IsotonicRegression.predict.",
+          "params": {},
+          "returns": "probabilities",
+          "raises": [],
+          "notes": ""
+        },
+        {
+          "name": "expected_cost_actions",
+          "signature": "expected_cost_actions(p, amt, costs=COSTS) -> np.ndarray",
+          "summary": "Per txn argmin of approve p·A, step-up (1-p)·f + p·A·(1-s), decline (1-p)·F; ties go to approve.",
+          "params": {},
+          "returns": "int array of actions",
+          "raises": [],
+          "notes": ""
+        },
+        {
+          "name": "tune",
+          "signature": "tune(valid: pd.DataFrame, scores: dict, costs=COSTS) -> dict",
+          "summary": "The policy to freeze, from validation only: per model search_cutoffs and fit_calibration.",
+          "params": {},
+          "returns": "{'costs', 'cutoffs', 'calibration'}",
+          "raises": [],
+          "notes": ""
+        },
+        {
+          "name": "actions",
+          "signature": "actions(policy: dict, model: str, kind: str, score, amt) -> np.ndarray",
+          "summary": "Apply one frozen policy kind ('threshold' | 'tiers' | 'expected_cost') for one model.",
+          "params": {},
+          "returns": "",
+          "raises": [
+            "ValueError for an unknown kind"
+          ],
+          "notes": ""
+        },
+        {
+          "name": "decision_metrics",
+          "signature": "decision_metrics(df: pd.DataFrame, action, costs=COSTS) -> dict",
+          "summary": "total_cost, fraud_loss, friction_cost, saved_pct (vs. approve-all), recall (declined or stepped up), dollar_stopped, declines_per_1000, step_ups_per_1000, decline_precision, cards_declined_pct, cards_stepped_up_pct.",
+          "params": {},
+          "returns": "dict of floats",
+          "raises": [],
+          "notes": ""
+        },
+        {
+          "name": "compare",
+          "signature": "compare(df: pd.DataFrame, scores: dict, policy: dict) -> pd.DataFrame",
+          "summary": "decision_metrics for every model x POLICIES plus PR-AUC; index (model, policy).",
+          "params": {},
+          "returns": "DataFrame",
+          "raises": [],
+          "notes": ""
+        },
+        {
+          "name": "fit_models",
+          "signature": "fit_models(train: pd.DataFrame, features=T.MODEL_FEATURES) -> dict",
+          "summary": "LR and RF (Phase 5 settings) and XGBoost (stored Optuna params) fitted on train.",
+          "params": {},
+          "returns": "{'lr', 'rf', 'xgb'}",
+          "raises": [],
+          "notes": "Needs mlruns/optuna.db (python -m credguard.train xgb)."
+        },
+        {
+          "name": "score_all",
+          "signature": "score_all(models: dict, df: pd.DataFrame, features=T.MODEL_FEATURES) -> dict",
+          "summary": "Rule points plus each model's predict_proba.",
+          "params": {},
+          "returns": "{'rules', 'lr', 'rf', 'xgb'} -> arrays",
+          "raises": [],
+          "notes": ""
+        },
+        {
+          "name": "run",
+          "signature": "run(log: bool = True, costs=COSTS) -> tuple[pd.DataFrame, pd.DataFrame, dict]",
+          "summary": "Fit on train, tune on validation, pick the recommended policy (cheapest XGB policy on validation), log policy + model + validation table to MLflow, then score test once and log the test table and metrics.",
+          "params": {
+            "log": "write the MLflow run"
+          },
+          "returns": "(validation table, test table, policy)",
+          "raises": [],
+          "notes": "The policy is logged before test is scored. About 2 min with XGB_DEVICE=cuda."
+        },
+        {
+          "name": "main",
+          "signature": "main() -> None",
+          "summary": "CLI: run() and print validation and test tables.",
+          "params": {},
+          "returns": "None",
+          "raises": [],
+          "notes": ""
+        }
+      ],
+      "notes": "Constants: DECISION_EXPERIMENT = 'credguard-decision'; COSTS = {F: 25, f: 2, s: 0.9} (assumptions, sensitivity in 06_decision); APPROVE, STEP_UP, DECLINE = 0, 1, 2; POLICIES = ('threshold', 'tiers', 'expected_cost'). Each model gets its own cutoffs and isotonic map. Frozen run 2026-12-06: 27e66cb8…, recommended expected_cost; test cost $9.8k vs. $1.133M approve-all. Rerun whenever the model changes; score.py (Phase 9) reads the latest run."
+    },
+    {
+      "path": "pipeline/tests/test_decide.py",
+      "layer": "pipeline",
+      "type": "test",
+      "purpose": "realized_cost by hand, search_cutoffs vs. brute force over all cut pairs (with tied scores), calibrate vs. IsotonicRegression.predict (incl. out-of-range scores), expected-cost actions on hand-worked cases, unknown policy kind.",
+      "status": "done",
+      "depends_on": [
+        "credguard.decide"
+      ],
+      "produces": [],
+      "functions": [],
+      "notes": "No database needed; about 3 s."
+    },
+    {
+      "path": "analysis/notebooks/06_decision.ipynb",
+      "layer": "analysis",
+      "type": "notebook",
+      "purpose": "Phase 7: cost model, single-threshold cost curves, calibration choice (isotonic vs. Platt on a time split of validation), three policies on validation, expected-cost decision map, the frozen policy, the single test run with final comparison table and optimism gap, calibration drift, sensitivity on F/f/s, SMOTE vs. class weights, takeaways.",
+      "status": "done",
+      "depends_on": [
+        "credguard.decide",
+        "credguard.train",
+        "credguard.evaluate",
+        "credguard.features",
+        "MLflow run in credguard-decision"
+      ],
+      "produces": [],
+      "functions": [],
+      "notes": "Run python -m credguard.decide first: loads the latest credguard-decision run (policy.json + XGB model), refits LR/RF, checks the policy reproduces on validation, then applies it to test. Executed with XGB_DEVICE=cuda and nbconvert timeout 1800 (about 3 min incl. SMOTE fits). Colours: models as 04-05; policies #e87ba4 / #008300 / #4a3aa7 (validated palette slots 5-7); actions #f0efec / #fab219 / #d03b3b. Markdown quotes measured numbers; recheck if the run changes."
     }
   ]
 }
