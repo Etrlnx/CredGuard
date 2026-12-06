@@ -55,3 +55,11 @@ def test_models_fit_and_score(kind):
     assert p.shape == (200,) and ((p >= 0) & (p <= 1)).all()
     with pytest.raises(ValueError):
         T.make_model("svm")
+
+
+def test_xgb_fits_with_native_category():
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame({"amt": rng.random(300), "category": pd.Categorical(rng.choice(["a", "b", "c"], 300))})
+    y = ((X.amt > 0.7) | (X.category == "c")).astype(int)
+    p = T.make_xgb(n_estimators=20, device="cpu").fit(X, y).predict_proba(X)[:, 1]
+    assert p.shape == (300,) and ((p >= 0) & (p <= 1)).all()
